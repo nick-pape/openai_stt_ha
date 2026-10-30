@@ -8,7 +8,7 @@ import logging
 import time
 import wave
 
-from aiohttp import ClientError, ClientResponseError, FormData
+from aiohttp import ClientError, ClientResponseError, ClientTimeout, FormData
 
 from homeassistant.components.stt import SpeechMetadata, SpeechResult, SpeechResultState
 
@@ -26,6 +26,7 @@ class OpenAIHTTPClient:
         model: str,
         prompt: str,
         temperature: int,
+        timeout: int,
     ) -> None:
         """Initialize the HTTP client."""
         self.client = client
@@ -34,6 +35,7 @@ class OpenAIHTTPClient:
         self.model = model
         self.prompt = prompt
         self.temperature = temperature
+        self.timeout = timeout
 
     async def _collect_audio_data(self, stream: AsyncIterable[bytes]) -> bytes:
         """Collect all audio data from the stream."""
@@ -95,7 +97,7 @@ class OpenAIHTTPClient:
                 url,
                 headers=headers,
                 data=form,
-                timeout=10,
+                timeout=ClientTimeout(total=self.timeout),
             )
             response.raise_for_status()
             result = await response.json()

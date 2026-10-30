@@ -21,6 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.config_validation as cv
 
+from .filters import is_hallucination
 from .http_client import OpenAIHTTPClient
 from .websocket_client import OpenAIWebSocketClient
 
@@ -33,6 +34,8 @@ CONF_PROMPT = "prompt"
 CONF_TEMP = "temperature"
 CONF_REALTIME = "realtime"
 CONF_NOISE_REDUCTION = "noise_reduction"
+CONF_TIMEOUT = "timeout"
+CONF_DROP_HALLUCINATIONS = "drop_hallucinations"
 
 DEFAULT_API_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini-transcribe"
@@ -40,6 +43,9 @@ DEFAULT_PROMPT = ""
 DEFAULT_TEMP = 0
 DEFAULT_REALTIME = False
 DEFAULT_NOISE_REDUCTION = None
+# A cold Whisper load behind a model swapper can take 30 s or more.
+DEFAULT_TIMEOUT = 120
+DEFAULT_DROP_HALLUCINATIONS = True
 
 SUPPORTED_MODELS = [
     "whisper-1",
@@ -127,6 +133,10 @@ PLATFORM_SCHEMA = cv.PLATFORM_SCHEMA.extend(
         vol.Optional(
             CONF_NOISE_REDUCTION, default=DEFAULT_NOISE_REDUCTION
         ): NOISE_REDUCTION_SCHEMA,
+        vol.Optional(CONF_TIMEOUT, default=DEFAULT_TIMEOUT): cv.positive_int,
+        vol.Optional(
+            CONF_DROP_HALLUCINATIONS, default=DEFAULT_DROP_HALLUCINATIONS
+        ): cv.boolean,
     }
 )
 
@@ -142,9 +152,22 @@ async def async_get_engine(
     temperature = config.get(CONF_TEMP, DEFAULT_TEMP)
     realtime = config.get(CONF_REALTIME, DEFAULT_REALTIME)
     noise_reduction = config.get(CONF_NOISE_REDUCTION, DEFAULT_NOISE_REDUCTION)
+    timeout = config.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)
+    drop_hallucinations = config.get(
+        CONF_DROP_HALLUCINATIONS, DEFAULT_DROP_HALLUCINATIONS
+    )
 
     return OpenAISTTProvider(
-        hass, api_key, api_url, model, prompt, temperature, realtime, noise_reduction
+        hass,
+        api_key,
+        api_url,
+        model,
+        prompt,
+        temperature,
+        realtime,
+        noise_reduction,
+        timeout,
+        drop_hallucinations,
     )
 
 
@@ -161,6 +184,8 @@ class OpenAISTTProvider(Provider):
         temperature: int,
         realtime: bool,
         noise_reduction: str,
+        timeout: int,
+        drop_hallucinations: bool,
     ) -> None:
         """Init OpenAI STT service."""
         self.hass = hass
@@ -173,6 +198,8 @@ class OpenAISTTProvider(Provider):
         self._temperature = temperature
         self._realtime = realtime
         self._noise_reduction = noise_reduction
+        self._timeout = timeout
+        self._drop_hallucinations = drop_hallucinations
         self._client = self._create_client()
 
     @property
@@ -226,6 +253,7 @@ class OpenAISTTProvider(Provider):
             self._model,
             self._prompt,
             self._temperature,
+            self._timeout,
         )
 
     async def async_process_audio_stream(
@@ -235,4 +263,14 @@ class OpenAISTTProvider(Provider):
         _LOGGER.debug(
             "Processing audio stream with %s", self._client.__class__.__name__
         )
-        return await self._client.async_process_audio_stream(metadata, stream)
+        result = await self._client.async_process_audio_stream(metadata, stream)
+        if (
+            self._drop_hallucinations
+            and result.text
+            and is_hallucination(result.text)
+        ):
+            # An empty transcript makes the pipeline stop with
+            # stt-no-text-recognized instead of sending noise to the agent.
+            _LOGGER.info("Dropping hallucinated transcript: %r", result.text)
+            return SpeechResult("", result.result)
+        return result
