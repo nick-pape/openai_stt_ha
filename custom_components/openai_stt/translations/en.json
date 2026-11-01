@@ -1,0 +1,36 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a speech-to-text engine",
+        "description": "Any OpenAI-compatible transcription server. Add one entry per model to offer several engines side by side.",
+        "data": {
+          "name": "Name",
+          "api_url": "API URL",
+          "api_key": "API key",
+          "model": "Model",
+          "prompt": "Prompt",
+          "temperature": "Temperature",
+          "timeout": "Request timeout (seconds)",
+          "drop_hallucinations": "Drop common hallucinations (\"Thank you.\" on silence)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This server and model are already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "model": "Model",
+          "prompt": "Prompt",
+          "temperature": "Temperature",
+          "timeout": "Request timeout (seconds)",
+          "drop_hallucinations": "Drop common hallucinations (\"Thank you.\" on silence)"
+        }
+      }
+    }
+  }
+}

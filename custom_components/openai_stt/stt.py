@@ -16,8 +16,11 @@ from homeassistant.components.stt import (
     Provider,
     SpeechMetadata,
     SpeechResult,
+    SpeechToTextEntity,
 )
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.config_validation as cv
 
@@ -47,6 +50,8 @@ DEFAULT_NOISE_REDUCTION = None
 DEFAULT_TIMEOUT = 120
 DEFAULT_DROP_HALLUCINATIONS = True
 
+# OpenAI's own transcription models. Any other name is accepted too, for
+# OpenAI-compatible servers (e.g. a LiteLLM proxy with local models).
 SUPPORTED_MODELS = [
     "whisper-1",
     "gpt-4o-mini-transcribe",
@@ -119,7 +124,7 @@ SUPPORTED_LANGUAGES = [
     "cy",
 ]
 
-MODEL_SCHEMA = vol.In(SUPPORTED_MODELS)
+MODEL_SCHEMA = cv.string
 NOISE_REDUCTION_SCHEMA = vol.In(SUPPORTED_NOISE_REDUCTION)
 
 PLATFORM_SCHEMA = cv.PLATFORM_SCHEMA.extend(
@@ -144,63 +149,33 @@ PLATFORM_SCHEMA = cv.PLATFORM_SCHEMA.extend(
 async def async_get_engine(
     hass: HomeAssistant, config: dict, discovery_info: dict | None = None
 ) -> OpenAISTTProvider:
-    """Return the OpenAI STT provider."""
-    api_key = config[CONF_API_KEY]
-    api_url = config.get(CONF_API_URL, DEFAULT_API_URL)
-    model = config.get(CONF_MODEL, DEFAULT_MODEL)
-    prompt = config.get(CONF_PROMPT, DEFAULT_PROMPT)
-    temperature = config.get(CONF_TEMP, DEFAULT_TEMP)
-    realtime = config.get(CONF_REALTIME, DEFAULT_REALTIME)
-    noise_reduction = config.get(CONF_NOISE_REDUCTION, DEFAULT_NOISE_REDUCTION)
-    timeout = config.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)
-    drop_hallucinations = config.get(
-        CONF_DROP_HALLUCINATIONS, DEFAULT_DROP_HALLUCINATIONS
-    )
-
-    return OpenAISTTProvider(
-        hass,
-        api_key,
-        api_url,
-        model,
-        prompt,
-        temperature,
-        realtime,
-        noise_reduction,
-        timeout,
-        drop_hallucinations,
-    )
+    """Return the OpenAI STT provider (YAML `stt:` platform)."""
+    return OpenAISTTProvider(hass, config)
 
 
-class OpenAISTTProvider(Provider):
-    """The OpenAI STT provider."""
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    """Set up an STT entity from a config entry (one per configured model)."""
+    async_add_entities([OpenAISTTEntity(hass, entry)])
 
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        api_key: str,
-        api_url: str,
-        model: str,
-        prompt: str,
-        temperature: int,
-        realtime: bool,
-        noise_reduction: str,
-        timeout: int,
-        drop_hallucinations: bool,
-    ) -> None:
-        """Init OpenAI STT service."""
-        self.hass = hass
-        self.name = "OpenAI STT"
 
-        self._api_key = api_key
-        self._api_url = api_url
-        self._model = model
-        self._prompt = prompt
-        self._temperature = temperature
-        self._realtime = realtime
-        self._noise_reduction = noise_reduction
-        self._timeout = timeout
-        self._drop_hallucinations = drop_hallucinations
-        self._client = self._create_client()
+class OpenAISTT:
+    """Transcription shared by the YAML provider and the config-entry entity."""
+
+    def _setup(self, hass: HomeAssistant, conf: dict) -> None:
+        self._api_key = conf[CONF_API_KEY]
+        self._api_url = conf.get(CONF_API_URL, DEFAULT_API_URL)
+        self._model = conf.get(CONF_MODEL, DEFAULT_MODEL)
+        self._prompt = conf.get(CONF_PROMPT, DEFAULT_PROMPT)
+        self._temperature = conf.get(CONF_TEMP, DEFAULT_TEMP)
+        self._realtime = conf.get(CONF_REALTIME, DEFAULT_REALTIME)
+        self._noise_reduction = conf.get(CONF_NOISE_REDUCTION, DEFAULT_NOISE_REDUCTION)
+        self._timeout = conf.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)
+        self._drop_hallucinations = conf.get(
+            CONF_DROP_HALLUCINATIONS, DEFAULT_DROP_HALLUCINATIONS
+        )
+        self._client = self._create_client(hass)
 
     @property
     def supported_languages(self) -> list[str]:
@@ -232,12 +207,12 @@ class OpenAISTTProvider(Provider):
         """Return a list of supported channels."""
         return [AudioChannels.CHANNEL_MONO]
 
-    def _create_client(self):
+    def _create_client(self, hass: HomeAssistant):
         """Create and return the appropriate client based on configuration."""
         if self._realtime:
             # Use WebSocket client for OpenAI Realtime API
             return OpenAIWebSocketClient(
-                async_get_clientsession(self.hass),
+                async_get_clientsession(hass),
                 self._api_key,
                 self._api_url,
                 self._model,
@@ -247,7 +222,7 @@ class OpenAISTTProvider(Provider):
 
         # Use HTTP client for OpenAI Transcription API
         return OpenAIHTTPClient(
-            async_get_clientsession(self.hass),
+            async_get_clientsession(hass),
             self._api_key,
             self._api_url,
             self._model,
@@ -274,3 +249,23 @@ class OpenAISTTProvider(Provider):
             _LOGGER.info("Dropping hallucinated transcript: %r", result.text)
             return SpeechResult("", result.result)
         return result
+
+
+class OpenAISTTProvider(OpenAISTT, Provider):
+    """The OpenAI STT provider (YAML)."""
+
+    def __init__(self, hass: HomeAssistant, config: dict) -> None:
+        """Init OpenAI STT service."""
+        self.hass = hass
+        self.name = "OpenAI STT"
+        self._setup(hass, config)
+
+
+class OpenAISTTEntity(OpenAISTT, SpeechToTextEntity):
+    """An OpenAI-compatible STT engine from a config entry, named after it."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        """Init from the entry's data, with options overriding it."""
+        self._attr_name = entry.title
+        self._attr_unique_id = entry.entry_id
+        self._setup(hass, {**entry.data, **entry.options})
